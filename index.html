@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Campus Daily Expense Tracker</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 36px auto; padding: 0 16px; color: #111827; }
+    .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
+    .card { border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px; background: #f9fafb; }
+    .card small { color: #6b7280; display: block; }
+    .card strong { font-size: 20px; }
+    form { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    input, select, button { padding: 8px 10px; font-size: 14px; border: 1px solid #d1d5db; border-radius: 6px; }
+    button { background: #111827; color: #fff; cursor: pointer; }
+    .toolbar { display: flex; justify-content: space-between; align-items: center; margin: 18px 0 10px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #e5e7eb; font-size: 14px; }
+    .del { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; padding: 4px 8px; }
+    .error { color: #b91c1c; min-height: 20px; margin-bottom: 8px; }
+  </style>
+</head>
+<body>
+  <h1>Campus Daily Expense Tracker</h1>
+
+  <div class="cards">
+    <div class="card">
+      <small>Selected View — Total Bills</small>
+      <strong id="total-bills">0.00</strong>
+    </div>
+    <div class="card">
+      <small>Selected View — Your Share</small>
+      <strong id="your-share">0.00</strong>
+    </div>
+  </div>
+
+  <form id="expense-form">
+    <input id="date" type="date" required />
+    <input id="amount" type="number" step="0.01" min="0.01" placeholder="Bill amount" required />
+    <input id="note" type="text" placeholder="Note (e.g., chai, cab)" required />
+    <input id="split-with" type="number" min="1" step="1" value="1" title="People splitting this purchase" style="width: 90px;" required />
+    <button type="submit">Add</button>
+  </form>
+  <div class="error" id="error"></div>
+
+  <div class="toolbar">
+    <label>
+      Month:
+      <select id="month-filter">
+        <option value="ALL">All months</option>
+      </select>
+    </label>
+    <span id="month-summary" style="font-size: 13px; color: #4b5563;"></span>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Date</th>
+        <th>Note</th>
+        <th>Bill</th>
+        <th>Split</th>
+        <th>Your Share</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+
+  <script>
+    const today = new Date().toISOString().slice(0, 10);
+    document.getElementById("date").value = today;
+
+    const formEl = document.getElementById("expense-form");
+    const monthFilterEl = document.getElementById("month-filter");
+    const monthSummaryEl = document.getElementById("month-summary");
+    const rowsEl = document.getElementById("rows");
+    const errorEl = document.getElementById("error");
+
+    let state = { expenses: [], months: [], total_spent: 0, your_total_share: 0 };
+
+    function render() {
+      const selectedMonth = monthFilterEl.value;
+      const prevValue = selectedMonth || "ALL";
+
+      monthFilterEl.innerHTML = '<option value="ALL">All months</option>';
+      for (const m of state.months) {
+        const opt = document.createElement("option");
+        opt.value = m.month;
+        opt.textContent = `${m.month} (yours: ${m.your_share.toFixed(2)})`;
+        monthFilterEl.appendChild(opt);
+      }
+      monthFilterEl.value = [...monthFilterEl.options].some(o => o.value === prevValue) ? prevValue : "ALL";
+
+      const activeMonth = monthFilterEl.value;
+      const filtered = activeMonth === "ALL"
+        ? state.expenses
+        : state.expenses.filter(e => e.date.startsWith(activeMonth));
+
+      const billsSum = filtered.reduce((acc, e) => acc + e.amount, 0);
+      const shareSum = filtered.reduce((acc, e) => acc + e.your_share, 0);
+
+      document.getElementById("total-bills").textContent = billsSum.toFixed(2);
+      document.getElementById("your-share").textContent = shareSum.toFixed(2);
+
+      const mObj = state.months.find(m => m.month === activeMonth);
+      monthSummaryEl.textContent = mObj
+        ? `Month bills: ${mObj.total_spent.toFixed(2)} | Your share: ${mObj.your_share.toFixed(2)}`
+        : `${state.months.length} active month(s)`;
+
+      rowsEl.innerHTML = "";
+      for (const item of filtered) {
+        const tr = document.createElement("tr");
+        const splitLabel = item.split_with === 1 ? "Solo" : `1/${item.split_with}`;
+        tr.innerHTML = `
+          <td>${item.date}</td>
+          <td>${item.note.replace(/</g, "&lt;")}</td>
+          <td>${item.amount.toFixed(2)}</td>
+          <td>${splitLabel}</td>
+          <td><strong>${item.your_share.toFixed(2)}</strong></td>
+          <td><button class="del" data-id="${item.id}">Delete</button></td>
+        `;
+        tr.querySelector(".del").addEventListener("click", async () => {
+          const res = await fetch(`/api/expenses/${item.id}`, { method: "DELETE" });
+          if (res.ok) await refresh();
+        });
+        rowsEl.appendChild(tr);
+      }
+    }
+
+    async function refresh() {
+      const res = await fetch("/api/expenses");
+      state = await res.json();
+      render();
+    }
+
+    monthFilterEl.addEventListener("change", render);
+
+    formEl.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errorEl.textContent = "";
+      const payload = {
+        date: document.getElementById("date").value,
+        amount: Number(document.getElementById("amount").value),
+        note: document.getElementById("note").value.trim(),
+        split_with: Number(document.getElementById("split-with").value),
+      };
+      const res = await fetch("/api/expenses", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errorEl.textContent = data.error || "Could not save";
+        return;
+      }
+      document.getElementById("amount").value = "";
+      document.getElementById("note").value = "";
+      document.getElementById("split-with").value = "1";
+      await refresh();
+    });
+
+    refresh();
+  </script>
+</body>
+</html>
